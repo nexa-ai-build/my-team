@@ -354,7 +354,7 @@
           <textarea id="chatInput" rows="2" placeholder="اكتب سؤالك أو طلبك للمنسّق…"></textarea>
           <button class="btn solid" id="sendBtn" type="button">ابعت</button>
         </div>
-        <p class="chatnote">الردود من موديل مجاني عبر خدمة خارجية. مفيش تخزين للمحادثة عندنا، والرسايل بتتبعت للخدمة دي عشان ترد.</p>
+        <p class="chatnote">المساعد بيجاوب من بيانات الفريق الحقيقية اللي في الصفحة (data.json). مفيش خدمة خارجية ومفيش مفتاح.</p>
       </div>
     </div>
   </section>
@@ -639,14 +639,106 @@
     return true;
   }
 
-  async function askModel(text){
-    var prompt = chatCtx + '\n\nسؤال محمد: ' + text + '\n\nرد بالعربي المصري، قصير ومحدد.';
-    var r = await fetch('https://text.pollinations.ai/' + encodeURIComponent(prompt), { method:'GET' });
-    var out = await r.text();
-    if(!r.ok) throw new Error('HTTP ' + r.status + ' ' + out.slice(0,120));
-    if(!out || !out.trim()) throw new Error('رد فاضي');
-    if(/Free limit reached/i.test(out)) throw new Error('حد الخدمة المجانية — استنى ٤٥ ثانية وجرّب تاني');
-    return out.trim();
+  var DATA = null;
+  var ALIASES = {
+    marketing: ['التسويق','تسويق','ماركتنج'],
+    sales: ['المبيعات','مبيعات','صياد','العملاء'],
+    research: ['البحث','بحث','منافسين'],
+    support: ['خدمة العملاء','خدمه العملاء','الدعم','الشكاوى'],
+    content: ['المحتوى','محتوى','الكاتب','كاتب'],
+    design: ['التصميم','تصميم'],
+    analytics: ['التحليلات','تحليلات','الارقام','الأرقام'],
+    video: ['الفيديو','فيديو']
+  };
+
+  function norm(t){
+    return (t || '').replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/[ًٌٍَُِّْـ]/g,'').trim();
+  }
+
+  function agentByName(q){
+    var n = norm(q);
+    for(var i=0;i<DATA.agents.length;i++){
+      var a = DATA.agents[i];
+      var names = [norm(a.name)].concat((ALIASES[a.id]||[]).map(norm));
+      for(var j=0;j<names.length;j++){ if(names[j] && n.indexOf(names[j]) > -1) return a; }
+    }
+    return null;
+  }
+
+  function lastDelivery(id){
+    var out = null;
+    (DATA.deliveries||[]).forEach(function(d){ if(d.agent===id && (!out || d.date>out.date)) out = d; });
+    return out;
+  }
+
+  function localAnswer(text){
+    if(!DATA) return 'البيانات لسه ماوصلتش. جرّب تحديث الصفحة.';
+    var q = norm(text);
+
+    // مين لسه مسلّمش / مين مستني
+    if(/مسلمش|مسلم|مستني|لسه|مفيش تسليم|مين سل|مين لسه/.test(q) && !agentByName(text)){
+      var none = DATA.agents.filter(function(a){ return !lastDelivery(a.id); });
+      var lines = [];
+      if(none.length){
+        lines.push('لسه مسلّمش:');
+        none.forEach(function(a){ lines.push('• ' + a.name + ' — ' + (a.status_note || a.schedule)); });
+      } else {
+        lines.push('كل الموظفين سلّموا حاجة.');
+      }
+      var waiting = DATA.agents.filter(function(a){ return a.status === 'waiting'; }).length;
+      lines.push('');
+      lines.push('مستني (' + waiting + ' من ' + DATA.agents.length + '): ' +
+        DATA.agents.filter(function(a){ return a.status==='waiting'; }).map(function(a){ return a.name; }).join('، '));
+      return lines.join('\n');
+    }
+
+    // جدول
+    if(/جدول|موعد|امتي|إمتي|ميعاد|كل يوم/.test(q)){
+      var a1 = agentByName(text);
+      if(a1) return a1.name + ':\nالجدول: ' + a1.schedule + '\n' + (a1.next || '');
+      return 'جداول الفريق:\n' + DATA.agents.map(function(a){ return '• ' + a.name + ' — ' + a.schedule; }).join('\n');
+    }
+
+    // آخر تسليم لموظف
+    if(/اخر|آخر|سلّم ايه|سلم ايه|ايه اللي سلّم/.test(q)){
+      var a2 = agentByName(text);
+      if(a2){
+        var d = lastDelivery(a2.id);
+        if(!d) return a2.name + ' لسه مفيش له تسليم. جدوله: ' + a2.schedule + '.';
+        return a2.name + ' — آخر تسليم:\n' + d.title + ' (' + d.date_label + ')\n' + d.summary +
+          (d.link ? '\nالملف: ' + d.link : '') + (d.note ? '\n' + d.note : '');
+      }
+      if(/التسليمات|كله|الكل/.test(q)){
+        return 'كل التسليمات:\n' + DATA.deliveries.map(function(x){
+          var ag = DATA.agents.filter(function(a){ return a.id===x.agent; })[0];
+          return '• ' + (ag?ag.name:x.agent) + ' — ' + x.title + ' (' + x.date_label + ')';
+        }).join('\n');
+      }
+    }
+
+    // موظف بالاسم لوحده
+    var a3 = agentByName(text);
+    if(a3){
+      var d3 = lastDelivery(a3.id);
+      return a3.name + '\n' + a3.role + '\nالجدول: ' + a3.schedule +
+        '\nالحالة: ' + a3.status_label + (a3.status_note ? ' — ' + a3.status_note : '') +
+        (d3 ? '\nآخر تسليم: ' + d3.title + ' (' + d3.date_label + ')' : '\nآخر تسليم: لسه مفيش');
+    }
+
+    // الجاي
+    if(/الجاي|القادم|بعد كده|قادم/.test(q)){
+      return 'الجاي في الفريق:\n' + DATA.agents.filter(function(a){ return a.next; })
+        .map(function(a){ return '• ' + a.name + ' — ' + a.next; }).join('\n');
+    }
+
+    // مش سؤال عن الفريق → تحويل لخانة الطلب
+    var target = document.getElementById('who');
+    var chip = target ? target.querySelector('.chipbtn[aria-checked="true"]') : null;
+    var msg = 'مهمة لـ' + (chip ? chip.textContent : 'الفريق كله') + ':\n' + text;
+    document.getElementById('req').value = text;
+    document.getElementById('outText').textContent = msg;
+    document.getElementById('out').hidden = false;
+    return 'ده محتاج تنفيذ، مش سؤال عن بيانات الفريق. جهّزتلك الرسالة في «اطلب مهمة» فوق — انسخها وابعتها في الشات.';
   }
 
   function wireChat(){
@@ -677,17 +769,8 @@
       if(!usageOk()){ addMsg('sys','وصلت حد الرسايل في الساعة. جرّب بعد شوية.'); return; }
       addMsg('me', text);
       input.value = '';
-      var pending = addMsg('bot','…');
-      sendBtn.disabled = true;
-      try{
-        var reply = await askModel(text);
-        pending.textContent = reply;
-      }catch(err){
-        pending.textContent = 'مش قادر أوصل للموديل دلوقتي (' + err.message + '). جرّب تاني بعد شوية.';
-      }finally{
-        sendBtn.disabled = false;
-        document.getElementById('log').scrollTop = document.getElementById('log').scrollHeight;
-      }
+      var reply = localAnswer(text);
+      addMsg('bot', reply);
     }
     sendBtn.addEventListener('click', send);
     input.addEventListener('keydown', function(e){
@@ -702,7 +785,7 @@
 
   fetch('data.json', { cache:'no-store' })
     .then(function(r){ if(!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(function(data){ chatCtx = buildCtx(data); wireChat(); return data; })
+    .then(function(data){ DATA = data; chatCtx = buildCtx(data); wireChat(); return data; })
     .then(render)
     .catch(function(err){
       document.getElementById('cards').innerHTML =
