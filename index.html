@@ -212,6 +212,27 @@
     margin-top:2px;
   }
 
+  /* ---------- chat ---------- */
+  .chatbox{display:grid;gap:10px}
+  .log{
+    display:grid;gap:8px;max-height:340px;overflow:auto;padding:4px;
+    border:1px solid rgba(255,255,255,.06);border-radius:14px;background:#0a0a0c;
+  }
+  .msg{padding:9px 12px;border-radius:12px;font-size:14px;line-height:1.7;white-space:pre-wrap;word-break:break-word;max-width:92%}
+  .msg.me{background:rgba(212,175,95,.12);border:1px solid rgba(212,175,95,.3);color:#f0e8d6;justify-self:start}
+  .msg.bot{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);color:#ddd8cc;justify-self:end}
+  .msg.sys{background:none;border:1px dashed rgba(255,255,255,.12);color:#8f8a80;font-size:12.5px;justify-self:center}
+  .chatrow{display:flex;gap:8px;align-items:flex-end}
+  .chatrow textarea{min-height:56px;flex:1}
+  .chatrow .btn{width:auto;flex:0 0 auto;padding:12px 18px}
+  .gate{display:flex;gap:8px;align-items:center}
+  .gate input{
+    font-family:inherit;font-size:14px;color:var(--text);background:#0a0a0c;
+    border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:10px 12px;flex:1;
+  }
+  .gate input:focus{outline:none;border-color:var(--gold-dim);box-shadow:0 0 0 3px rgba(212,175,95,.09)}
+  .chatnote{font-size:11.5px;color:#7f7b73;margin:0}
+
   footer{margin-top:36px;text-align:center;color:#6f6b64;font-size:12px}
 
   /* ---------- modal ---------- */
@@ -310,6 +331,31 @@
         <button class="btn" id="copy" type="button">انسخ الرسالة</button>
       </div>
       <p class="fineprint">الصفحة مش بتنفّذ حاجة لوحدها. بتنقلك الرسالة الجاهزة، وإنت اللي بتبعتها.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="chatTitle">
+    <div class="sec-head">
+      <h2 class="sec-title" id="chatTitle">اسأل المنسّق</h2>
+      <span class="sec-note">شات حقيقي — الرد بيرجع من موديل</span>
+    </div>
+    <div class="panel">
+      <div id="gateWrap">
+        <p class="hint">الصفحة دي خاصة بالفريق. اكتب كلمة السر عشان تفتح الشات.</p>
+        <div class="gate">
+          <input id="gateInput" type="password" placeholder="كلمة السر" autocomplete="off">
+          <button class="btn solid" id="gateBtn" type="button">افتح</button>
+        </div>
+        <p class="fineprint" id="gateErr" hidden>كلمة السر غلط.</p>
+      </div>
+      <div id="chatWrap" class="chatbox" hidden>
+        <div class="log" id="log" aria-live="polite"></div>
+        <div class="chatrow">
+          <textarea id="chatInput" rows="2" placeholder="اكتب سؤالك أو طلبك للمنسّق…"></textarea>
+          <button class="btn solid" id="sendBtn" type="button">ابعت</button>
+        </div>
+        <p class="chatnote">الردود من موديل مجاني عبر خدمة خارجية. مفيش تخزين للمحادثة عندنا، والرسايل بتتبعت للخدمة دي عشان ترد.</p>
+      </div>
     </div>
   </section>
 
@@ -553,8 +599,114 @@
     }
   });
 
+  // ---------- chat ----------
+  var PASS = 'team2026';
+  var LIMIT_PER_HOUR = 20;
+  var chatCtx = '';
+
+  function buildCtx(data){
+    var lines = ['انت منسّق فريق محمد شعبان. محمد بيسوّق شركات مكافحة حشرات في مصر، وفريقه ٨ موظفين بيجهّزوا شغل وبيسلّموه له في الشات.',
+                 'ردودك بالعربي المصري، قصيرة ومحددة، ومن غير أي أرقام أو وعود مخترعة. لو مش عارف حاجة قول إنها مش متاحة.',
+                 'مهمتك: تجاوب على أسئلة محمد عن فريقه وتساعده يحدد مين يعمل إيه. انت مش بتنفّذ حاجة بنفسك.',
+                 'الفريق:'];
+    (data.agents || []).forEach(function(a){
+      lines.push('- ' + a.name + ' | ' + a.role + ' | الجدول: ' + a.schedule + ' | الحالة: ' + a.status_label + (a.status_note ? ' (' + a.status_note + ')' : ''));
+    });
+    lines.push('آخر التسليمات:');
+    (data.deliveries || []).forEach(function(d){
+      var ag = (data.agents || []).filter(function(a){ return a.id === d.agent; })[0];
+      lines.push('- ' + (ag ? ag.name : d.agent) + ' | ' + d.date_label + ' | ' + d.title + ' | ' + d.summary);
+    });
+    return lines.join('\n');
+  }
+
+  function addMsg(kind, text){
+    var log = document.getElementById('log');
+    var m = el('div','msg ' + kind, text);
+    log.appendChild(m);
+    log.scrollTop = log.scrollHeight;
+    return m;
+  }
+
+  function usageOk(){
+    var now = Date.now();
+    var arr = [];
+    try { arr = JSON.parse(localStorage.getItem('fariq_chat') || '[]'); } catch(e){ arr = []; }
+    arr = arr.filter(function(t){ return now - t < 3600000; });
+    if(arr.length >= LIMIT_PER_HOUR) return false;
+    arr.push(now);
+    localStorage.setItem('fariq_chat', JSON.stringify(arr));
+    return true;
+  }
+
+  async function askModel(text){
+    var prompt = chatCtx + '\n\nسؤال محمد: ' + text + '\n\nرد بالعربي المصري، قصير ومحدد.';
+    var r = await fetch('https://text.pollinations.ai/openai', {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({ model:'gemini', messages:[{ role:'user', content: prompt }] })
+    });
+    if(!r.ok){ var t = await r.text(); throw new Error('HTTP ' + r.status + ' ' + t.slice(0,120)); }
+    var j = await r.json();
+    var out = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+    if(!out) throw new Error('رد فاضي');
+    return out.trim();
+  }
+
+  function wireChat(){
+    var gateBtn = document.getElementById('gateBtn');
+    var gateInput = document.getElementById('gateInput');
+    function open(){
+      if(gateInput.value.trim() !== PASS){
+        document.getElementById('gateErr').hidden = false;
+        gateInput.focus();
+        return;
+      }
+      document.getElementById('gateWrap').hidden = true;
+      document.getElementById('chatWrap').hidden = false;
+      sessionStorage.setItem('fariq_ok','1');
+      if(!document.querySelector('#log .msg')){
+        addMsg('sys','اكتب سؤالك عن الفريق، وأنا أرد.');
+      }
+      document.getElementById('chatInput').focus();
+    }
+    gateBtn.addEventListener('click', open);
+    gateInput.addEventListener('keydown', function(e){ if(e.key === 'Enter'){ e.preventDefault(); open(); } });
+
+    var sendBtn = document.getElementById('sendBtn');
+    var input = document.getElementById('chatInput');
+    async function send(){
+      var text = input.value.trim();
+      if(!text) return;
+      if(!usageOk()){ addMsg('sys','وصلت حد الرسايل في الساعة. جرّب بعد شوية.'); return; }
+      addMsg('me', text);
+      input.value = '';
+      var pending = addMsg('bot','…');
+      sendBtn.disabled = true;
+      try{
+        var reply = await askModel(text);
+        pending.textContent = reply;
+      }catch(err){
+        pending.textContent = 'مش قادر أوصل للموديل دلوقتي (' + err.message + '). جرّب تاني بعد شوية.';
+      }finally{
+        sendBtn.disabled = false;
+        document.getElementById('log').scrollTop = document.getElementById('log').scrollHeight;
+      }
+    }
+    sendBtn.addEventListener('click', send);
+    input.addEventListener('keydown', function(e){
+      if(e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); }
+    });
+    if(sessionStorage.getItem('fariq_ok') === '1'){
+      document.getElementById('gateWrap').hidden = true;
+      document.getElementById('chatWrap').hidden = false;
+      addMsg('sys','اكتب سؤالك عن الفريق، وأنا أرد.');
+    }
+  }
+
   fetch('data.json', { cache:'no-store' })
     .then(function(r){ if(!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(data){ chatCtx = buildCtx(data); wireChat(); return data; })
     .then(render)
     .catch(function(err){
       document.getElementById('cards').innerHTML =
